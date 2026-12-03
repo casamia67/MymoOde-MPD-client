@@ -57,6 +57,12 @@ Installation is simple and automated for Debian/Raspberry Pi OS-based systems (a
    sudo chmod +x install.sh
    sudo ./install.sh
    ```
+4b. Enter the directory and run the installation script for moode-nopi x64:
+   ```bash
+   cd vumeter
+   sudo chmod +x install-nopi.sh
+   sudo ./install-nopi.sh
+   ```
 5. Open your browser and navigate to `http://[RASPBERRY-IP]/vumeter`
 
 ## ⚖️ Disclaimer of Warranty & Trademark Notice
