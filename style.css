@@ -882,7 +882,6 @@ body.layout-mobile #screensaverOverlay {
 
     /* Nascondi SOLO album, info tecniche e badge Moode */
     body.layout-mobile .text-album,
-    body.layout-mobile .tech-info-container,
     body.layout-mobile .moode-link-badge { 
         display: none !important; 
     }

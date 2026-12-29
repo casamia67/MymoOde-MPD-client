@@ -573,6 +573,15 @@ function updateNowPlaying(d) {
         if (sourceDetails) techLine1 += ` | ${sourceDetails}`;
         
         let techLine2 = ''; 
+		        if (d.active_source === 'BLUETOOTH') {
+            if (d.bt_source_format) {
+                techLine2 += `<i class="bi bi-bluetooth"></i> Ricezione: ${d.bt_source_format}`;
+            }
+            if (d.bt_output_format) {
+                if (techLine2) techLine2 += '<br>';
+                techLine2 += `<i class="bi bi-speaker"></i> Uscita: ${d.bt_output_format}`;
+            }
+        }
         if (d.dac_format && d.dac_rate) {
             let rateKhz = (parseInt(d.dac_rate) / 1000).toFixed(1);
             let bits = d.dac_format.replace(/[^0-9]/g, ''); 
@@ -580,9 +589,9 @@ function updateNowPlaying(d) {
             
             if (d.dac_format.includes('DSD')) { 
                 let rateMhz = (parseInt(d.dac_rate) / 1000000).toFixed(4); 
-                techLine2 = `<i class="bi bi-activity"></i> PCM (DoP) a DSD ${rateMhz} MHz`; 
+                techLine2 += `<i class="bi bi-activity"></i> PCM (DoP) a DSD ${rateMhz} MHz`; 
             } else { 
-                techLine2 = `<i class="bi bi-activity"></i> PCM ${rateKhz} kHz / ${bits}-bit`; 
+                techLine2 += `<i class="bi bi-activity"></i> PCM ${rateKhz} kHz / ${bits}-bit`; 
             }
         }
         if (isStream && fileStr) { 

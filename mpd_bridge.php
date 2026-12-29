@@ -22,13 +22,165 @@ $no_mpd_actions = [
 
 $socket = null;
 
-if (!in_array($action, $no_mpd_actions)) {
+$is_squeeze_command = (in_array($action, ['command', 'queue'], true) && is_squeezelite_active());
+
+if (!in_array($action, $no_mpd_actions) && $action !== 'status' && !$is_squeeze_command) {
     $socket = @fsockopen('127.0.0.1', 6600, $errno, $errstr, 2);
     if (!$socket) {
         echo json_encode(['success' => false, 'error' => 'MPD Offline o Rifiutato']);
         exit;
     }
     fgets($socket);
+}
+
+function parse_lms_cli_fields($raw) {
+    $fields = array();
+
+    $raw = trim((string)$raw);
+
+    // Divide la risposta nei singoli campi codificati
+    $tokens = preg_split('/\s+/', $raw);
+
+    foreach ($tokens as $token) {
+
+        // I campi LMS hanno il separatore codificato %3A
+        $pos = stripos($token, '%3A');
+
+        if ($pos === false) {
+            continue;
+        }
+
+        $key = strtolower(rawurldecode(substr($token, 0, $pos)));
+        $value = rawurldecode(substr($token, $pos + 3));
+
+        if ($key !== '') {
+            $fields[$key] = $value;
+        }
+    }
+
+    return $fields;
+}
+
+function lms_cli_command($command, $timeout = 1.5) {
+    $errno = 0; $errstr = '';
+    $fp = @fsockopen('127.0.0.1', 9090, $errno, $errstr, $timeout);
+    if (!$fp) return '';
+    stream_set_timeout($fp, 2);
+    fwrite($fp, $command . "\n");
+    $response = '';
+    while (!feof($fp)) {
+        $line = fgets($fp, 8192);
+        if ($line === false) break;
+        $response .= $line;
+        if (strpos($response, "\n") !== false) break;
+    }
+    fclose($fp);
+    return trim($response);
+}
+
+function is_squeezelite_active() {
+    $moode_player = '';
+
+    $file = '/var/local/www/currentsong.txt';
+    if (file_exists($file)) {
+        $lines = @file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        if ($lines) {
+            foreach ($lines as $line) {
+                $parts = explode('=', $line, 2);
+                if (count($parts) === 2 && trim($parts[0]) === 'player') {
+                    $moode_player = strtoupper(trim($parts[1]));
+                    break;
+                }
+            }
+        }
+    }
+
+    $squeeze_process = trim((string)@shell_exec('pgrep -f "[s]queezelite" 2>/dev/null')) !== '';
+
+    return in_array($moode_player, ['SQM', 'SQUEEZELITE'], true) || $squeeze_process;
+}
+
+function get_lms_now_playing($player_id = '') {
+
+    $players_raw = lms_cli_command('players 0 100 0');
+
+    if ($players_raw === '') {
+        return null;
+    }
+
+    $players = parse_lms_cli_fields($players_raw);
+
+    if ($player_id === '' || !preg_match('/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i', $player_id)) {
+        $requested_name = $player_id;
+        $player_id = $players['playerid'] ?? '';
+
+        if (
+            $requested_name !== '' &&
+            !empty($players['name']) &&
+            strcasecmp($players['name'], $requested_name) !== 0
+        ) {
+            return null;
+        }
+    }
+
+    if ($player_id === '') {
+        return null;
+    }
+
+    // Prima richiesta: recupera lo stato e l'indice corrente
+    $response = lms_cli_command(
+        $player_id . ' status 0 1 tags:abcdefghijklmopqrstuvwxyz'
+    );
+
+    if ($response === '') {
+        return null;
+    }
+
+    $fields = parse_lms_cli_fields($response);
+
+    if (empty($fields)) {
+        return null;
+    }
+
+    // Legge l'indice effettivo del brano in riproduzione
+    $current_index = isset($fields['playlist_cur_index'])
+        ? intval($fields['playlist_cur_index'])
+        : 0;
+
+    // Seconda richiesta: recupera i metadati del brano corrente
+    $track_response = lms_cli_command(
+        $player_id . ' status ' . $current_index . ' 1 tags:abcdefghijklmopqrstuvwxyz'
+    );
+
+    if ($track_response !== '') {
+        $track_fields = parse_lms_cli_fields($track_response);
+
+        if (!empty($track_fields['title'])) {
+            $fields = array_merge($fields, $track_fields);
+        }
+    }
+
+    return array(
+        'fields' => $fields,
+        'player' => array(
+            'name' => $players['name'] ?? 'Moodeaudio',
+            'playerid' => $player_id
+        )
+    );
+}
+
+function get_alsa_dac_info() {
+    $format = ''; $rate = '';
+    $hw_files = glob('/proc/asound/card*/pcm*p/sub0/hw_params');
+    if (is_array($hw_files)) foreach ($hw_files as $path) {
+        $content = @file_get_contents($path);
+        if ($content && strpos($content, 'format:') !== false && strpos($content, 'closed') === false) {
+            if (preg_match('/^format:\s*(\w+)/m', $content, $m)) $format = $m[1];
+            if (preg_match('/^rate:\s*(\d+)/m', $content, $m)) $rate = $m[1];
+            if ($format || $rate) break;
+        }
+    }
+    return [$format, $rate];
 }
 
 function send_mpd_command($socket, $command) {
@@ -196,9 +348,6 @@ try {
 
     // --- STATUS PRINCIPALE NOW PLAYING ---
     else if ($action === 'status') {
-        $status_raw = send_mpd_command($socket, 'status');
-        $song_raw = send_mpd_command($socket, 'currentsong');
-
         $moode_meta = [];
         if (file_exists('/var/local/www/currentsong.txt')) {
             $lines = @file('/var/local/www/currentsong.txt', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
@@ -209,6 +358,69 @@ try {
                 }
             }
         }
+
+        $moode_player = $moode_meta['player'] ?? 'mpd';
+        $squeeze_process = trim((string)@shell_exec('pgrep -f "[s]queezelite" 2>/dev/null')) !== '';
+        $is_squeeze_source = in_array(strtoupper($moode_player), ['SQM', 'SQUEEZELITE'], true) || $squeeze_process;
+
+        if ($is_squeeze_source) {
+            $lms = get_lms_now_playing('Moodeaudio');
+            if ($lms) {
+                $lf = $lms['fields'];
+                $mode = strtolower($lf['mode'] ?? 'stop');
+                $state = in_array($mode, ['play', 'pause', 'stop'], true) ? $mode : 'stop';
+                $title = $lf['playlist title'] ?? $lf['title'] ?? ($moode_meta['title'] ?? '');
+                $artist = $lf['playlist artist'] ?? $lf['artist'] ?? ($moode_meta['artist'] ?? '');
+                $album = $lf['playlist album'] ?? $lf['album'] ?? ($moode_meta['album'] ?? '');
+                $track_id = $lf['playlist track_id'] ?? $lf['track_id'] ?? '';
+                $cover_id = $lf['coverid'] ?? $lf['playlist coverid'] ?? $track_id;
+                $cover = $lf['artwork_url'] ?? '';
+                $moode_host = preg_replace('/:\d+$/', '', $_SERVER['HTTP_HOST'] ?? '127.0.0.1');
+                $lms_base = 'http://' . $moode_host . ':9000';
+                if ($cover !== '' && strpos($cover, '/') === 0) $cover = $lms_base . $cover;
+                if ($cover !== '' && preg_match('~^https?://(127\.0\.0\.1|localhost)(:\d+)?/~i', $cover)) {
+                    $cover = preg_replace('~^https?://(127\.0\.0\.1|localhost)(:\d+)?~i', $lms_base, $cover);
+                }
+                if ($cover === '' && $cover_id !== '') $cover = $lms_base . '/music/' . rawurlencode($cover_id) . '/cover.jpg';
+                $url = $lf['playlist url'] ?? $lf['url'] ?? 'squeezelite://stream';
+                [$dac_format, $dac_rate] = get_alsa_dac_info();
+                $bitrate = $lf['bitrate'] ?? '';
+                $audio_format = $lf['type'] ?? $lf['format'] ?? $bitrate;
+                $raw_info = $lf;
+                $raw_info['album'] = $album;
+                $raw_info['genre'] = $lf['playlist genre'] ?? $lf['genre'] ?? '';
+                $raw_info['year'] = $lf['playlist year'] ?? $lf['year'] ?? '';
+                $raw_info['tracknum'] = $lf['playlist tracknum'] ?? $lf['tracknum'] ?? '';
+                $raw_info['disc'] = $lf['playlist disc'] ?? $lf['disc'] ?? '';
+                $raw_info['bitrate'] = $bitrate;
+                $raw_info['player_name'] = $lms['player']['name'] ?? 'Moodeaudio';
+                $raw_info['player_id'] = $lms['player']['playerid'] ?? '';
+                echo json_encode([
+                    'state' => $state, 'active_source' => 'SQUEEZELITE',
+                    'volume' => isset($lf['mixer volume']) ? (int)round((float)$lf['mixer volume']) : (int)($lf['volume'] ?? 0),
+                    'elapsed' => (float)($lf['time'] ?? 0), 'duration' => (float)($lf['duration'] ?? 0),
+                    'title' => $title, 'artist' => $artist, 'file' => $url, 'coverUrl' => $cover,
+                    'audio_format' => $audio_format,
+                    'repeat' => (string)($lf['playlist repeat'] ?? $lf['repeat'] ?? '0'),
+                    'random' => (string)($lf['playlist shuffle'] ?? $lf['shuffle'] ?? '0'),
+                    'is_bluetooth' => false, 'moode_meta' => $moode_meta,
+                    'dac_format' => $dac_format, 'dac_rate' => $dac_rate, 'raw_info' => $raw_info
+                ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+                exit;
+            }
+        }
+
+        if (!$socket) {
+            $socket = @fsockopen('127.0.0.1', 6600, $errno, $errstr, 1);
+            if ($socket) fgets($socket);
+        }
+        if (!$socket) {
+            [$dac_format, $dac_rate] = get_alsa_dac_info();
+            echo json_encode(['state' => 'stop', 'active_source' => ($is_squeeze_source ? 'SQUEEZELITE' : 'MPD'), 'volume' => 0, 'elapsed' => 0, 'duration' => 0, 'title' => '', 'artist' => '', 'file' => '', 'coverUrl' => '', 'audio_format' => '', 'repeat' => '0', 'random' => '0', 'is_bluetooth' => false, 'moode_meta' => $moode_meta, 'dac_format' => $dac_format, 'dac_rate' => $dac_rate, 'raw_info' => []]);
+            exit;
+        }
+        $status_raw = send_mpd_command($socket, 'status');
+        $song_raw = send_mpd_command($socket, 'currentsong');
 
         $status = [];
         foreach (explode("\n", $status_raw) as $line) {
@@ -363,6 +575,31 @@ try {
 
         $is_bluetooth = ($active_source === 'BLUETOOTH' || stripos($file_upper, 'BLUETOOTH') !== false);
         $coverUrl = $file ? get_cached_cover_url($file) : '';
+		
+		        // --- METADATI BLUETOOTH DA MOODE ---
+        $bt_sformat = '';
+        $bt_oformat = '';
+
+        if ($is_bluetooth) {
+            $btmeta_file = '/var/local/www/btmeta.json';
+            if (is_readable($btmeta_file)) {
+                $btmeta = json_decode(@file_get_contents($btmeta_file), true);
+
+                if (is_array($btmeta)) {
+                    if (!empty($btmeta['title'])) $final_title = $btmeta['title'];
+                    if (!empty($btmeta['artist'])) $final_artist = $btmeta['artist'];
+                    if (!empty($btmeta['album'])) $moode_meta['album'] = $btmeta['album'];
+                    if (!empty($btmeta['cover_url'])) $coverUrl = $btmeta['cover_url'];
+
+                    $bt_sformat = $btmeta['sformat'] ?? '';
+                    $bt_oformat = $btmeta['oformat'] ?? '';
+
+                    if (!empty($btmeta['duration'])) {
+                        $status['duration'] = intval($btmeta['duration']) / 1000;
+                    }
+                }
+            }
+        }
 
         // Routine dedicata alle Web Radio
         if ($is_webradio && !$is_bluetooth) {
@@ -486,6 +723,8 @@ try {
             'file' => $file,
             'coverUrl' => $coverUrl,
             'audio_format' => $status['audio'] ?? '',
+			'bt_source_format' => $bt_sformat,
+            'bt_output_format' => $bt_oformat,
             'repeat' => $status['repeat'] ?? '0',
             'random' => $status['random'] ?? '0',
             'is_bluetooth' => $is_bluetooth,
@@ -540,6 +779,46 @@ try {
         } else { echo json_encode([]); }
     }
     else if ($action === 'queue') {
+		    if (is_squeezelite_active()) {
+            $lms = get_lms_now_playing('Moodeaudio');
+            $player_id = $lms['player']['playerid'] ?? '';
+
+            if ($player_id === '') {
+                echo json_encode([]);
+                exit;
+            }
+
+            $status_raw = lms_cli_command($player_id . ' status 0 100 tags:abcdefghijklmopqrstuvwxyz');
+            $fields = parse_lms_cli_fields($status_raw);
+
+            $current_index = isset($fields['playlist_cur_index'])
+                ? intval($fields['playlist_cur_index']) : -1;
+
+            $queue = [];
+            $track = [];
+
+            preg_match_all('/playlist%20index%3A\d+.*?(?=playlist%20index%3A\d+|$)/', $status_raw, $matches);
+
+            foreach ($matches[0] as $entry) {
+                $item = parse_lms_cli_fields($entry);
+
+                if (empty($item['id'])) continue;
+
+                $index = intval($item['playlist index'] ?? -1);
+
+                $queue[] = [
+                    'id' => $item['id'],
+                    'title' => $item['title'] ?? 'Sconosciuto',
+                    'artist' => $item['artist'] ?? '',
+                    'file' => $item['url'] ?? '',
+                    'duration' => floatval($item['duration'] ?? 0),
+                    'current' => ($index === $current_index)
+                ];
+            }
+
+            echo json_encode($queue);
+            exit;
+        }
         $playlist_raw = send_mpd_command($socket, 'playlistinfo');
         $status_raw = send_mpd_command($socket, 'status');
         $status = [];
@@ -740,7 +1019,156 @@ try {
         $param = $_GET['param'] ?? '';
         $mpd_cmd = '';
 
-        if ($cmd === 'toggle') {
+        if (is_squeezelite_active()) {
+            $lms = get_lms_now_playing('Moodeaudio');
+            $player_id = $lms['player']['playerid'] ?? '';
+
+            if ($player_id === '') {
+                echo json_encode(['success' => false, 'error' => 'Player LMS non trovato']);
+                exit;
+            }
+
+            $lms_command = '';
+            
+			if ($cmd === 'playid') {
+                $target_id = intval($param);
+                $queue_raw = lms_cli_command($player_id . ' status 0 100 tags:abcdefghijklmopqrstuvwxyz');
+                preg_match_all('/playlist%20index%3A(\d+).*?id%3A(\d+)/', $queue_raw, $matches, PREG_SET_ORDER);
+
+                foreach ($matches as $match) {
+                    if (intval($match[2]) === $target_id) {
+                        $lms_command = 'playlist index ' . intval($match[1]);
+                        break;
+                    }
+                }
+
+                if ($lms_command === '') {
+                    echo json_encode(['success' => false, 'error' => 'Brano non trovato nella coda LMS']);
+                    exit;
+                }
+            }
+
+            if ($cmd === 'volume') {
+                $vol = max(0, min(100, intval($param)));
+                $lms_command = 'mixer volume ' . $vol;
+            }
+
+            if ($cmd === 'play') $lms_command = 'play';
+            else if ($cmd === 'pause') $lms_command = 'pause 1';
+            else if ($cmd === 'stop') $lms_command = 'stop';
+            else if ($cmd === 'next') $lms_command = 'playlist index +1';
+            else if ($cmd === 'previous') $lms_command = 'playlist index -1';
+            else if ($cmd === 'repeat') $lms_command = 'playlist repeat ' . (intval($param) ? '2' : '0');
+            else if ($cmd === 'random') $lms_command = 'playlist shuffle ' . (intval($param) ? '1' : '0');
+
+            if ($lms_command !== '') {
+                $result = lms_cli_command($player_id . ' ' . $lms_command);
+                echo json_encode(['success' => true, 'backend' => 'lms', 'response' => $result]);
+                exit;
+            }
+
+            if (in_array($cmd, ['seek', 'playid', 'toggle'], true)) {
+			   echo json_encode(['success' => false, 'error' => 'Comando non ancora gestito per LMS']);
+                exit;
+            }
+        }
+
+        
+        // --- COMANDI FISICI BLUETOOTH AVRCP ---
+        $bt_player = '';
+
+        $moode_meta_file = '/var/local/www/currentsong.txt';
+        if (is_readable($moode_meta_file)) {
+            $moode_lines = @file($moode_meta_file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            if ($moode_lines) {
+                foreach ($moode_lines as $line) {
+                    $parts = explode('=', $line, 2);
+                    if (count($parts) === 2 && trim($parts[0]) === 'player') {
+                        if (strtoupper(trim($parts[1])) === 'BLUEZ') {
+                            $bt_player = 'BLUEZ';
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Se BlueZ è la sorgente, invia i comandi al player AVRCP
+        $bt_connected_now = trim((string)@shell_exec('bluetoothctl devices Connected 2>/dev/null')) !== '';
+
+            $mpd_status = send_mpd_command($socket, 'status');
+            $mpd_playing = preg_match('/^state: play$/m', $mpd_status) === 1;
+
+            if (
+                $bt_connected_now &&
+                !$mpd_playing &&
+                in_array($cmd, ['play', 'pause', 'stop', 'next', 'previous', 'repeat', 'random'], true)
+            ) {
+            $bt_tree = trim((string)@shell_exec('busctl --system tree org.bluez 2>/dev/null'));
+            $bt_method = [
+                'play'     => 'Play',
+                'pause'    => 'Pause',
+                'stop'     => 'Stop',
+                'next'     => 'Next',
+                'previous' => 'Previous'
+            ][$cmd] ?? '';
+
+            $bt_players = [];
+            if (preg_match_all('~(/org/bluez/[^\\s]+/player\\d+)~', $bt_tree, $matches)) {
+                $bt_players = array_unique($matches[1]);
+            }
+
+            foreach ($bt_players as $bt_path) {
+                $bt_connected = trim((string)@shell_exec(
+                    'busctl --system get-property org.bluez ' .
+                    escapeshellarg(dirname($bt_path)) .
+                    ' org.bluez.Device1 Connected 2>/dev/null'
+                ));
+
+                if ($bt_connected === 'b true') {
+                    $bt_result = [];
+                    $bt_exit = 0;
+                    if ($cmd === 'repeat' || $cmd === 'random') {
+                        $bt_property = ($cmd === 'repeat') ? 'Repeat' : 'Shuffle';
+                        $bt_value = intval($param) ? 'alltracks' : 'off';
+
+                        exec(
+                            'busctl --system set-property org.bluez ' .
+                            escapeshellarg($bt_path) .
+                            ' org.bluez.MediaPlayer1 ' . $bt_property .
+                            ' s ' . escapeshellarg($bt_value) . ' 2>&1',
+                            $bt_result,
+                            $bt_exit
+                        );
+                    } else {
+                        exec(
+                            'busctl --system call org.bluez ' .
+                            escapeshellarg($bt_path) .
+                            ' org.bluez.MediaPlayer1 ' . $bt_method . ' 2>&1',
+                            $bt_result,
+                            $bt_exit
+                        );
+                    }
+
+                    if ($bt_exit === 0) {
+                        echo json_encode(['success' => true, 'backend' => 'bluetooth']);
+                    } else {
+                        echo json_encode([
+                            'success' => false,
+                            'backend' => 'bluetooth',
+                            'error' => implode("\n", $bt_result)
+                        ]);
+                    }
+                    exit;
+                }
+            }
+
+            echo json_encode(['success' => false, 'backend' => 'bluetooth', 'error' => 'Player Bluetooth non trovato o non connesso']);
+            exit;
+        }
+
+		
+		if ($cmd === 'toggle') {
             $status_raw = send_mpd_command($socket, 'status');
             $song_raw = send_mpd_command($socket, 'currentsong');
             $state = ''; $file = '';
