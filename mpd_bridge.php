@@ -61,9 +61,20 @@ function parse_lms_cli_fields($raw) {
     return $fields;
 }
 
+function get_lms_cli_port() {
+    $default = 9091;
+    if (!file_exists(HIFI_DEFAULT_SETTINGS)) return $default;
+
+    $settings = json_decode(@file_get_contents(HIFI_DEFAULT_SETTINGS), true);
+    if (!is_array($settings) || !isset($settings['lmsCliPort'])) return $default;
+
+    $port = filter_var($settings['lmsCliPort'], FILTER_VALIDATE_INT);
+    return ($port !== false && $port >= 1 && $port <= 65535) ? $port : $default;
+}
+
 function lms_cli_command($command, $timeout = 1.5) {
     $errno = 0; $errstr = '';
-    $fp = @fsockopen('127.0.0.1', 9090, $errno, $errstr, $timeout);
+    $fp = @fsockopen('127.0.0.1', get_lms_cli_port(), $errno, $errstr, $timeout);
     if (!$fp) return '';
     stream_set_timeout($fp, 2);
     fwrite($fp, $command . "\n");
@@ -287,9 +298,9 @@ function get_cached_cover_url($file) {
 try {
     if ($action === 'sys_control') {
         $cmd = $_GET['cmd'] ?? '';
-        if ($cmd === 'camilladsp_on') { exec('sudo systemctl start camilladsp'); echo json_encode(['success' => true, 'state' => 'on']); } 
-        else if ($cmd === 'camilladsp_off') { exec('sudo systemctl stop camilladsp'); echo json_encode(['success' => true, 'state' => 'off']); } 
-        else if ($cmd === 'camilladsp_status') { $status = trim(exec('sudo systemctl is-active camilladsp')); echo json_encode(['success' => true, 'active' => ($status === 'active')]); }
+        if ($cmd === 'camilladsp_on') { exec('sudo -n systemctl start camilladsp'); echo json_encode(['success' => true, 'state' => 'on']); } 
+        else if ($cmd === 'camilladsp_off') { exec('sudo -n systemctl stop camilladsp'); echo json_encode(['success' => true, 'state' => 'off']); } 
+        else if ($cmd === 'camilladsp_status') { $status = trim(exec('sudo -n systemctl is-active camilladsp')); echo json_encode(['success' => true, 'active' => ($status === 'active')]); }
         else { echo json_encode(['success' => false, 'error' => 'Comando sconosciuto']); }
         exit;
     }
@@ -482,7 +493,7 @@ try {
         $is_bt_connected = false;
         
         // Metodo 1: Interroga il demone Bluetooth nativo tramite bluetoothctl
-        $bt_devices = @shell_exec('sudo bluetoothctl devices Connected 2>/dev/null');
+        $bt_devices = @shell_exec('timeout 0.5 sudo -n bluetoothctl devices Connected 2>/dev/null');
         if (!empty($bt_devices) && stripos($bt_devices, 'Device') !== false) {
             $is_bt_connected = true;
         }

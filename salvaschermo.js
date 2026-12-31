@@ -168,7 +168,7 @@ function connectCamilla() {
             if (pollInterval) clearInterval(pollInterval);
             pollInterval = setInterval(() => {
                 if (camillaWs && camillaWs.readyState === WebSocket.OPEN) {
-                    camillaWs.send(JSON.stringify({"GetSignalLevels": null}));
+                    camillaWs.send(JSON.stringify({"command": "GetSignalLevels"}));
                 }
             }, 50);
         };
@@ -176,7 +176,7 @@ function connectCamilla() {
         camillaWs.onmessage = (event) => {
             try {
                 let response = JSON.parse(event.data); 
-                let cmd = response.GetSignalLevels;
+                let cmd = response.reply === "GetSignalLevels" ? response : null;
                 if (cmd && cmd.result === "Ok" && cmd.value && cmd.value.playback_rms) {
                     let rms = cmd.value.playback_rms; 
                     let leftDb = rms[0] !== undefined ? rms[0] : -60; 

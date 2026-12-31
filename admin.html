@@ -171,6 +171,10 @@
 
                 <label style="margin-top: 1rem;">URL Interfaccia Ufficiale moOde Audio</label>
                 <input type="text" id="defMoodeUrl" placeholder="es. http://192.168.1.50">
+
+                <label style="margin-top: 1rem;">Porta CLI LMS (Command Line Interface)</label>
+                <input type="number" id="defLmsCliPort" min="1" max="65535" step="1" placeholder="9091">
+                <div class="hint" style="font-size: 0.75rem; color: #888; margin-top: 4px;">Porta CLI del server Lyrion Music Server (predefinita: 9091).</div>
             </div>
 
             <!-- BLOCCO 3: PERSONALIZZAZIONE ETICHETTE E BALISTICA -->
@@ -283,6 +287,7 @@
                     document.getElementById('defWsUri').value = d.wsUri || '';
                     document.getElementById('defStreamUrl').value = d.streamUrl || '';
                     document.getElementById('defMoodeUrl').value = d.moodeUrl || '';
+                    document.getElementById('defLmsCliPort').value = d.lmsCliPort || '9091';
                 }
             } catch (e) {
                 console.error("Errore nel caricamento delle impostazioni predefinite.", e);
@@ -317,7 +322,8 @@
                 wakeOnTrack: document.getElementById('defWakeOnTrack').checked,
                 wsUri: document.getElementById('defWsUri').value.trim(),
                 streamUrl: document.getElementById('defStreamUrl').value.trim(),
-                moodeUrl: document.getElementById('defMoodeUrl').value.trim()
+                moodeUrl: document.getElementById('defMoodeUrl').value.trim(),
+                lmsCliPort: document.getElementById('defLmsCliPort').value.trim() || '9091'
             };
 
             let btn = document.querySelector('.btn-addplay[onclick="saveGlobalDefaults()"]');
